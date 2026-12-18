@@ -16,6 +16,12 @@ bin: compress "some data" 'bzip2
 txt: to string! decompress bin 'bzip2
 ```
 
+To guard against a decompression bomb, limit the output with `/size`. It cuts the output, so ask for one byte more to find out whether the data was longer:
+```rebol
+out: bzip2/decompress/size bin limit + 1
+if limit < length? out [fail "Decompressed data is too long!"]
+```
+
 ## Installation
 
 Build the extension using [Siskin](https://github.com/Siskin-framework/Builder) and copy the produced `.rebx` file into your Rebol modules directory.
@@ -71,8 +77,6 @@ Decompress bzip2 data
 * `length` `[integer!]` Length of input data.
 * `/size` Limit the output size.
 * `bytes` `[integer!]` Maximum number of uncompressed bytes.
-* `/max` Cap allocated output (ZIP bomb guard).
-* `ceiling` `[integer!]` Maximum bytes to allocate while decompressing.
 
 #### `make-encoder`
 Create a new bzip2 encoder handle.

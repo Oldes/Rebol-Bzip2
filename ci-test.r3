@@ -188,11 +188,14 @@ bin: bzip2/compress data
 --test-- "/size cuts the output"    [(copy/part data 20) = bzip2/decompress/size bin 20]
 --test-- "/size larger than output" [data = bzip2/decompress/size bin 10 + length? data]
 --test-- "/size 0"                  [#{} = bzip2/decompress/size bin 0]
---test-- "/max large enough"        [data = bzip2/decompress/max bin 10 * 1024 * 1024]
---test-- "/size with /max"          [(copy/part data 12) = bzip2/decompress/size/max bin 12 256 * 1024]
---rejects-- "/max too small"        [bzip2/decompress/max bin 48]
+--test-- "/size limit + 1 tells a cut output" [
+	all [
+		(length? data) = length? bzip2/decompress/size bin 1 + length? data
+		(length? data) = length? bzip2/decompress/size bin length? data
+	]
+]
+--rejects-- "/max, which was removed" [bzip2/decompress/max bin 100]
 --rejects-- "negative /size"        [bzip2/decompress/size bin -1]
---rejects-- "negative /max"         [bzip2/decompress/max bin -1]
 --rejects-- "garbage"               [bzip2/decompress #{425A683181E8FFFFFF}]
 --rejects-- "truncated input"       [bzip2/decompress copy/part bin 1000]
 --test-- "concatenated streams" [
@@ -205,9 +208,6 @@ bin: bzip2/compress data
 	"AAAB" = to string! bzip2/decompress/size join bzip2/compress "AAA" bzip2/compress "BBB" 4
 ]
 --rejects-- "garbage after a stream" [bzip2/decompress join bin #{00}]
---rejects-- "/max smaller than concatenated output" [
-	bzip2/decompress/max join bzip2/compress "AAA" bzip2/compress "BBB" 5
-]
 
 ;;=============================================================================
 group "Streaming encoder"

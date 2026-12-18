@@ -27,7 +27,6 @@
 static const REBYTE* ERR_NO_COMPRESS   = (const REBYTE*)"Bzip2 compression failed.";
 static const REBYTE* ERR_NO_DECOMPRESS = (const REBYTE*)"Bzip2 decompression failed.";
 static const REBYTE* ERR_BAD_SIZE      = (const REBYTE*)"Invalid output size limit (/size).";
-static const REBYTE* ERR_BAD_MAX       = (const REBYTE*)"Invalid /max (must be >= 0).";
 static const REBYTE* ERR_INVALID_HANDLE = (const REBYTE*)"Invalid bzip2 streaming handle.";
 static const REBYTE* ERR_NO_ENCODER    = (const REBYTE*)"Failed to create bzip2 encoder.";
 static const REBYTE* ERR_NO_DECODER    = (const REBYTE*)"Failed to create bzip2 decoder.";
@@ -178,13 +177,11 @@ static int bzip2_restart_decoder(Bzip2StreamCtx *c) {
 	return TRUE;
 }
 
-/* Core one-shot decompress. The output is cut at `limit` (NO_LIMIT for none),
-   and it is an error when it would be longer than `max_alloc` (0 for none). */
+/* Core one-shot decompress. The output is cut at `limit` (NO_LIMIT for none). */
 static int decompress_bzip2_impl(
 	const REBYTE *input,
 	REBLEN len,
 	REBCNT limit,
-	REBU64 max_alloc,
 	REBSER **output,
 	REBINT *error
 ) {
@@ -197,8 +194,6 @@ static int decompress_bzip2_impl(
 	int ret = BZ_OK;
 	int result = FALSE;
 
-	if (max_alloc != 0 && max_alloc < cap)
-		cap = max_alloc;
 	/* the most output which is going to be made */
 	want = (limit != NO_LIMIT && (REBU64)limit < cap) ? (REBU64)limit : cap;
 	size = (limit != NO_LIMIT) ? want : MIN((REBU64)len << 2, want);
@@ -256,7 +251,7 @@ static int decompress_bzip2_impl(
 
 /* Registered with Rebol as codec decoder (DECOMPRESS_FUNC). */
 int DecompressBzip2(const REBYTE *input, REBLEN in_len, REBLEN out_limit, REBSER **output, REBINT *error) {
-	return decompress_bzip2_impl(input, in_len, (REBCNT)out_limit, 0, output, error);
+	return decompress_bzip2_impl(input, in_len, (REBCNT)out_limit, output, error);
 }
 
 COMMAND cmd_bzip2_decompress(RXIFRM *frm, void *ctx) {
@@ -265,7 +260,6 @@ COMMAND cmd_bzip2_decompress(RXIFRM *frm, void *ctx) {
 	REBFLG ref_part = RXA_REF(frm, 2);
 	REBI64 length   = SERIES_TAIL(data) - index;
 	REBCNT limit_u  = NO_LIMIT;
-	REBU64 max_alloc = 0;
 	REBSER *output  = NULL;
 	REBINT  error   = 0;
 
@@ -286,15 +280,7 @@ COMMAND cmd_bzip2_decompress(RXIFRM *frm, void *ctx) {
 		}
 	}
 
-	if (RXA_REF(frm, 6)) {
-		REBI64 ma = RXA_INT64(frm, 7);
-		if (ma < 0) {
-			RETURN_ERROR(ERR_BAD_MAX);
-		}
-		max_alloc = (ma > (REBI64)MAX_I32) ? (REBU64)MAX_I32 : (REBU64)ma;
-	}
-
-	if (!decompress_bzip2_impl((const REBYTE*)BIN_SKIP(data, index), (REBLEN)length, limit_u, max_alloc, &output, &error)) {
+	if (!decompress_bzip2_impl((const REBYTE*)BIN_SKIP(data, index), (REBLEN)length, limit_u, &output, &error)) {
 		RETURN_ERROR(ERR_NO_DECOMPRESS);
 	}
 
