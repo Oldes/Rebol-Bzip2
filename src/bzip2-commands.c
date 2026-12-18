@@ -298,6 +298,22 @@ static int bzip2_ensure_avail_out(REBSER *buf, REBLEN min_free) {
 	return TRUE;
 }
 
+/* Flushes the encoder into the buffer. libbzip2 returns BZ_FLUSH_OK while
+   there is more to write and BZ_RUN_OK once the flush is complete. */
+static int bzip2_flush(bz_stream *s, REBSER *buffer) {
+	int ret;
+	do {
+		REBLEN tail;
+		bzip2_ensure_avail_out(buffer, 4096);
+		tail = SERIES_TAIL(buffer);
+		s->next_out = (char *)BIN_SKIP(buffer, tail);
+		s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
+		ret = BZ2_bzCompress(s, BZ_FLUSH);
+		SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
+	} while (ret == BZ_FLUSH_OK);
+	return ret == BZ_RUN_OK;
+}
+
 COMMAND cmd_bzip2_make_encoder(RXIFRM *frm, void *ctx) {
 	int block = RXA_REF(frm, 1)
 		? MAX(1, MIN(9, RXA_INT32(frm, 2)))
@@ -404,22 +420,8 @@ COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
 			if (ret != BZ_OK && ret != BZ_RUN_OK)
 				RETURN_ERROR(ERR_NO_COMPRESS);
 		}
-		if (ref_flush) {
-			for (;;) {
-				REBLEN tail = SERIES_TAIL(buffer);
-				if (!bzip2_ensure_avail_out(buffer, 4096))
-					RETURN_ERROR(ERR_NO_COMPRESS);
-				tail = SERIES_TAIL(buffer);
-				s->next_out = (char *)BIN_SKIP(buffer, tail);
-				s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
-				ret = BZ2_bzCompress(s, BZ_FLUSH);
-				SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
-				if (ret == BZ_FLUSH_OK)
-					break;
-				if (ret < 0 || ret == BZ_SEQUENCE_ERROR)
-					RETURN_ERROR(ERR_NO_COMPRESS);
-			}
-		}
+		if (ref_flush && !ref_finish && !bzip2_flush(s, buffer))
+			RETURN_ERROR(ERR_NO_COMPRESS);
 		if (ref_finish) {
 			for (;;) {
 				REBLEN tail = SERIES_TAIL(buffer);
@@ -484,7 +486,6 @@ COMMAND cmd_bzip2_read(RXIFRM *frm, void *ctx) {
 	Bzip2StreamCtx *ctxx;
 	REBSER *buffer;
 	bz_stream *s;
-	int ret;
 
 	if (!ARG_Is_Codec(1)) RETURN_ERROR(ERR_INVALID_HANDLE);
 	ctxx = (Bzip2StreamCtx *)hob->handle;
@@ -492,25 +493,8 @@ COMMAND cmd_bzip2_read(RXIFRM *frm, void *ctx) {
 		return RXR_NONE;
 	s = &ctxx->strm;
 
-	if (hob->sym == Handle_Bzip2Encoder && !ctxx->lib_closed) {
-		/* Prevent infinite loops if the library reports no progress. */
-		for (int i = 0; i < 1000; i++) {
-			REBLEN tail = SERIES_TAIL(buffer);
-			if (!bzip2_ensure_avail_out(buffer, 4096))
-				RETURN_ERROR(ERR_NO_COMPRESS);
-			tail = SERIES_TAIL(buffer);
-			s->next_out = (char *)BIN_SKIP(buffer, tail);
-			s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
-			ret = BZ2_bzCompress(s, BZ_FLUSH);
-			SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
-			if (ret == BZ_FLUSH_OK)
-				break;
-			if ((REBLEN)SERIES_TAIL(buffer) == tail && (ret == BZ_RUN_OK || ret == BZ_FLUSH_OK))
-				break;
-			if (ret < 0 || ret == BZ_SEQUENCE_ERROR)
-				RETURN_ERROR(ERR_NO_COMPRESS);
-		}
-	}
+	if (hob->sym == Handle_Bzip2Encoder && !ctxx->lib_closed && !bzip2_flush(s, buffer))
+		RETURN_ERROR(ERR_NO_COMPRESS);
 
 	{
 		REBLEN tail = SERIES_TAIL(buffer);

@@ -225,6 +225,31 @@ group "Streaming encoder"
 	part1: bzip2/read enc
 	(join #{58} noise) = bzip2/decompress join part1 bzip2/write/finish enc #{}
 ]
+--test-- "write/flush returns the pending output" [
+	enc: bzip2/make-encoder
+	part1: bzip2/write/flush enc "flush-"
+	part2: bzip2/write/flush enc "twice-"
+	part3: bzip2/write/finish enc "end"
+	all [
+		binary? part1  not empty? part1
+		"flush-twice-end" = to string! bzip2/decompress rejoin [part1 part2 part3]
+	]
+]
+--test-- "write/flush/finish finishes the stream" [
+	enc: bzip2/make-encoder
+	"both" = to string! bzip2/decompress bzip2/write/flush/finish enc "both"
+]
+--test-- "read with more output than buffer space" [
+	;; Small writes keep the buffer small, while a 900k block is pending.
+	enc: bzip2/make-encoder/level 9
+	pos: noise
+	while [not tail? pos][
+		bzip2/write enc copy/part pos 10000
+		pos: skip pos 10000
+	]
+	part1: bzip2/read enc
+	noise = bzip2/decompress join part1 bzip2/write/finish enc #{}
+]
 --test-- "the default level is 6" [
 	(bzip2/compress data) = bzip2/write/finish bzip2/make-encoder data
 ]
