@@ -195,6 +195,19 @@ bin: bzip2/compress data
 --rejects-- "negative /max"         [bzip2/decompress/max bin -1]
 --rejects-- "garbage"               [bzip2/decompress #{425A683181E8FFFFFF}]
 --rejects-- "truncated input"       [bzip2/decompress copy/part bin 1000]
+--test-- "concatenated streams" [
+	"AAABBB" = to string! bzip2/decompress join bzip2/compress "AAA" bzip2/compress "BBB"
+]
+--test-- "concatenated streams by the native" [
+	"AAABBB" = to string! decompress join bzip2/compress "AAA" bzip2/compress "BBB" 'bzip2
+]
+--test-- "/size across concatenated streams" [
+	"AAAB" = to string! bzip2/decompress/size join bzip2/compress "AAA" bzip2/compress "BBB" 4
+]
+--rejects-- "garbage after a stream" [bzip2/decompress join bin #{00}]
+--rejects-- "/max smaller than concatenated output" [
+	bzip2/decompress/max join bzip2/compress "AAA" bzip2/compress "BBB" 5
+]
 
 ;;=============================================================================
 group "Streaming encoder"
@@ -279,7 +292,27 @@ group "Streaming decoder"
 	bzip2/write dec bin
 	data = bzip2/read dec
 ]
---rejects-- "a write after the end of the stream" [bzip2/write dec bin]
+--test-- "a write after the end of a stream starts the next one" [
+	bzip2/write dec bzip2/compress "next"
+	"next" = to string! bzip2/read dec
+]
+--test-- "concatenated streams in one write" [
+	dec: bzip2/make-decoder
+	bzip2/write dec join bzip2/compress "AAA" bzip2/compress "BBB"
+	"AAABBB" = to string! bzip2/read dec
+]
+--test-- "concatenated streams split at every position" [
+	two: join bzip2/compress "first-" bzip2/compress "second"
+	bad: none
+	repeat cut (length? two) - 1 [
+		dec: bzip2/make-decoder
+		bzip2/write dec copy/part two cut
+		bzip2/write dec skip two cut
+		unless "first-second" = to string! bzip2/read dec [bad: cut]
+	]
+	any [none? bad  reform ["failed when split at" bad]]
+]
+--rejects-- "garbage after a stream" [bzip2/write bzip2/make-decoder join bin #{00}]
 --test-- "write/finish returns the output" [data = bzip2/write/finish bzip2/make-decoder bin]
 --test-- "output much larger than input"   [big = bzip2/write/finish bzip2/make-decoder bzip2/compress big]
 --test-- "input split at every position" [

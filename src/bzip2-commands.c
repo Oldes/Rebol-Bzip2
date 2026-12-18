@@ -76,8 +76,7 @@ int Bzip2Handle_free(void *hndl) {
 	return 0;
 }
 
-/* One-shot decompress: grow output until BZ_OK or non-recoverable error. */
-#define BZIP2_DECOMP_MAX_ATTEMPTS 32
+/* Upper limit of one-shot decompressed output. */
 #define BZIP2_DECOMP_MAX_OUT ((REBU64)MAX_I32)
 
 COMMAND cmd_bzip2_version(RXIFRM *frm, void *ctx) {
@@ -141,7 +140,46 @@ COMMAND cmd_bzip2_compress(RXIFRM *frm, void *ctx) {
 	return RXR_VALUE;
 }
 
-/* Core one-shot decompress; max_alloc 0 means use BZIP2_DECOMP_MAX_OUT cap only. */
+/* Makes a decoder handle. The state is kept in a handle, so it is released
+   by the GC even when a Rebol error interrupts the decoding. */
+static REBHOB *bzip2_make_decoder_hob(void) {
+	REBHOB *hob = RL_MAKE_HANDLE_CONTEXT(Handle_Bzip2Decoder);
+	Bzip2StreamCtx *c;
+
+	if (!hob)
+		return NULL;
+	c = (Bzip2StreamCtx *)RL_MEM_ALLOC(RL, sizeof(Bzip2StreamCtx));
+	if (!c)
+		return NULL;
+	memset(c, 0, sizeof(*c));
+	if (BZ2_bzDecompressInit(&c->strm, 0, 0) != BZ_OK) {
+		RL_MEM_FREE(RL, c);
+		return NULL;
+	}
+	c->inited = 1;
+	hob->handle = c;
+	return hob;
+}
+
+/* Prepares the decoder for the next of concatenated streams (a valid .bz2
+   file may hold more of them), keeping the input not used yet. */
+static int bzip2_restart_decoder(Bzip2StreamCtx *c) {
+	char *next_in = c->strm.next_in;
+	unsigned int avail_in = c->strm.avail_in;
+
+	BZ2_bzDecompressEnd(&c->strm);
+	memset(&c->strm, 0, sizeof(c->strm));
+	if (BZ2_bzDecompressInit(&c->strm, 0, 0) != BZ_OK) {
+		c->lib_closed = 1;
+		return FALSE;
+	}
+	c->strm.next_in = next_in;
+	c->strm.avail_in = avail_in;
+	return TRUE;
+}
+
+/* Core one-shot decompress. The output is cut at `limit` (NO_LIMIT for none),
+   and it is an error when it would be longer than `max_alloc` (0 for none). */
 static int decompress_bzip2_impl(
 	const REBYTE *input,
 	REBLEN len,
@@ -151,92 +189,69 @@ static int decompress_bzip2_impl(
 	REBINT *error
 ) {
 	REBU64 cap = BZIP2_DECOMP_MAX_OUT;
-	REBU64 out_len;
-	REBCNT attempt;
-	int ret;
-	unsigned int destLen;
+	REBU64 want, size;
 	REBSER *ser;
+	REBHOB *hob;
+	Bzip2StreamCtx *c;
+	bz_stream *s;
+	int ret = BZ_OK;
+	int result = FALSE;
 
-	if (max_alloc != 0) {
-		if (max_alloc > BZIP2_DECOMP_MAX_OUT)
-			max_alloc = BZIP2_DECOMP_MAX_OUT;
+	if (max_alloc != 0 && max_alloc < cap)
 		cap = max_alloc;
-	}
+	/* the most output which is going to be made */
+	want = (limit != NO_LIMIT && (REBU64)limit < cap) ? (REBU64)limit : cap;
+	size = (limit != NO_LIMIT) ? want : MIN((REBU64)len << 2, want);
 
-	if (limit != NO_LIMIT) {
-		out_len = (REBU64)limit;
-		if (out_len > cap)
-			out_len = cap;
-	} else {
-		out_len = (REBU64)len << 2;
-		if (len != 0 && out_len < (REBU64)len)
-			out_len = cap;
-		if (out_len > cap)
-			out_len = cap;
-	}
-
-	if (out_len == 0) {
-		ser = RL_MAKE_BINARY(1);
-		if (!ser) {
-			if (error) *error = BZ_MEM_ERROR;
-			*output = NULL;
-			return FALSE;
-		}
-		*output = ser;
+	*output = ser = RL_MAKE_BINARY((REBLEN)size);
+	if (len == 0 || want == 0)
 		return TRUE;
-	}
 
-	for (attempt = 0; attempt < BZIP2_DECOMP_MAX_ATTEMPTS; attempt++) {
-		ser = RL_MAKE_BINARY((REBLEN)out_len);
-		if (!ser) {
-			if (error) *error = BZ_MEM_ERROR;
-			*output = NULL;
-			return FALSE;
-		}
-		*output = ser;
-		destLen = (unsigned int)SERIES_AVAIL(*output);
-
-		ret = BZ2_bzBuffToBuffDecompress(
-			(char *)BIN_HEAD(*output), &destLen,
-			(char *)input, (unsigned int)len,
-			0,
-			0
-		);
-
-		if (ret == BZ_OK) {
-			if (limit != NO_LIMIT && destLen > (unsigned int)limit)
-				destLen = (unsigned int)limit;
-			SERIES_TAIL(*output) = (REBLEN)destLen;
-			return TRUE;
-		}
-
-		if (ret == BZ_OUTBUFF_FULL) {
-			if (limit != NO_LIMIT) {
-				/* /size: return truncated output instead of failing */
-				SERIES_TAIL(*output) = (REBLEN)out_len;
-				return TRUE;
-			}
-			{
-				REBU64 next = out_len << 2;
-				if (next < out_len)
-					next = cap;
-				if (next > cap)
-					next = cap;
-				if (next <= out_len) {
-					if (error) *error = ret;
-					return FALSE;
-				}
-				out_len = next;
-				continue;
-			}
-		}
-
-		if (error) *error = ret;
+	hob = bzip2_make_decoder_hob();
+	if (!hob) {
+		if (error) *error = BZ_MEM_ERROR;
 		return FALSE;
 	}
+	c = (Bzip2StreamCtx *)hob->handle;
+	s = &c->strm;
+	s->next_in = (char *)input;
+	s->avail_in = (unsigned int)len;
 
-	if (error) *error = BZ_OUTBUFF_FULL;
-	return FALSE;
+	for (;;) {
+		REBLEN tail = SERIES_TAIL(ser);
+		if (tail >= want) {
+			/* With /size the output is just cut, else it is too long. */
+			result = (limit != NO_LIMIT && want == (REBU64)limit);
+			ret = BZ_OUTBUFF_FULL;
+			break;
+		}
+		if (SERIES_AVAIL(ser) == 0) {
+			RL_EXPAND_SERIES(ser, tail, (REBCNT)MIN((REBU64)SERIES_REST(ser), want - tail));
+			SERIES_TAIL(ser) = tail;
+		}
+		s->next_out = (char *)BIN_SKIP(ser, tail);
+		s->avail_out = (unsigned int)MIN((REBU64)SERIES_AVAIL(ser), want - tail);
+		ret = BZ2_bzDecompress(s);
+		SERIES_TAIL(ser) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(ser));
+		if (ret == BZ_STREAM_END) {
+			if (s->avail_in == 0) {
+				result = TRUE;
+				break;
+			}
+			if (!bzip2_restart_decoder(c))
+				break;
+			continue;
+		}
+		if (ret != BZ_OK)
+			break;
+		if (s->avail_in == 0 && s->avail_out > 0) {
+			ret = BZ_UNEXPECTED_EOF; /* truncated input */
+			break;
+		}
+	}
+	Bzip2Handle_free(hob);
+	if (!result && error) *error = ret;
+	return result;
 }
 
 /* Registered with Rebol as codec decoder (DECOMPRESS_FUNC). */
@@ -348,27 +363,9 @@ COMMAND cmd_bzip2_make_encoder(RXIFRM *frm, void *ctx) {
 }
 
 COMMAND cmd_bzip2_make_decoder(RXIFRM *frm, void *ctx) {
-	Bzip2StreamCtx *c = (Bzip2StreamCtx *)RL_MEM_ALLOC(RL, sizeof(Bzip2StreamCtx));
-	REBHOB *hob;
-	int ret;
-
-	if (!c)
+	REBHOB *hob = bzip2_make_decoder_hob();
+	if (!hob)
 		RETURN_ERROR(ERR_NO_DECODER);
-	memset(c, 0, sizeof(*c));
-	c->is_encoder = 0;
-	ret = BZ2_bzDecompressInit(&c->strm, 0, 0);
-	if (ret != BZ_OK) {
-		RL_MEM_FREE(RL, c);
-		RETURN_ERROR(ERR_NO_DECODER);
-	}
-	c->inited = 1;
-	hob = RL_MAKE_HANDLE_CONTEXT(Handle_Bzip2Decoder);
-	if (!hob) {
-		BZ2_bzDecompressEnd(&c->strm);
-		RL_MEM_FREE(RL, c);
-		RETURN_ERROR(ERR_NO_DECODER);
-	}
-	hob->handle = c;
 	RETURN_HANDLE(hob);
 }
 
@@ -456,8 +453,12 @@ COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
 			ret = BZ2_bzDecompress(s);
 			SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
 			if (ret == BZ_STREAM_END) {
-				bzip2_ctx_library_close(ctxx);
-				break;
+				/* More input is the next of concatenated streams. */
+				if (!bzip2_restart_decoder(ctxx))
+					RETURN_ERROR(ERR_NO_DECOMPRESS);
+				if (s->avail_in == 0)
+					break;
+				continue;
 			}
 			if (ret != BZ_OK)
 				RETURN_ERROR(ERR_NO_DECOMPRESS);
