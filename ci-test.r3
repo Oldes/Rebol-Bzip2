@@ -172,6 +172,14 @@ repeat level 9 [
 ]
 --test-- "the default level is 6"     [(bzip2/compress data) = bzip2/compress/level data 6]
 --test-- "a too high level is clamped" [(bzip2/compress/level data 20) = bzip2/compress/level data 9]
+--test-- "a too low level is clamped" [
+	all [
+		(bzip2/compress/level data 0)  = bzip2/compress/level data 1
+		(bzip2/compress/level data -5) = bzip2/compress/level data 1
+		(compress/level data 'bzip2 0) = bzip2/compress/level data 1
+		(bzip2/write/finish bzip2/make-encoder/level 0 data) = bzip2/compress/level data 1
+	]
+]
 --test-- "/part"                      ["abcde" = to string! bzip2/decompress bzip2/compress/part "abcdefghij" 5]
 --test-- "/part longer than the input" ["abc"  = to string! bzip2/decompress bzip2/compress/part "abc" 100]
 --test-- "the input index is used"    ["cde"   = to string! bzip2/decompress bzip2/compress skip "abcde" 2]
