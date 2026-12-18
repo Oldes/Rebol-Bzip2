@@ -98,7 +98,7 @@ int CompressBzip2(const REBYTE *input, REBLEN len, REBCNT level, REBSER **output
 
 	*output = RL_MAKE_BINARY((REBLEN)bound);
 
-	unsigned int destLen = (unsigned int)SERIES_REST(*output);
+	unsigned int destLen = (unsigned int)SERIES_AVAIL(*output);
 	int blockSize = (level == 0) ? 9 : MAX(1, MIN(9, (int)level));
 
 	int ret = BZ2_bzBuffToBuffCompress(
@@ -192,7 +192,7 @@ static int decompress_bzip2_impl(
 			return FALSE;
 		}
 		*output = ser;
-		destLen = (unsigned int)SERIES_REST(*output);
+		destLen = (unsigned int)SERIES_AVAIL(*output);
 
 		ret = BZ2_bzBuffToBuffDecompress(
 			(char *)BIN_HEAD(*output), &destLen,
@@ -289,9 +289,12 @@ COMMAND cmd_bzip2_decompress(RXIFRM *frm, void *ctx) {
 
 /* --- Streaming (bz_stream) ------------------------------------------------ */
 
+/* Expands the buffer to have at least min_free bytes past its tail. The
+   space for the terminator is not counted: a buffer filled up to its last
+   byte would be read past its end when expanded (or terminated). */
 static int bzip2_ensure_avail_out(REBSER *buf, REBLEN min_free) {
 	REBLEN tail = SERIES_TAIL(buf);
-	while ((REBLEN)(SERIES_REST(buf) - tail) < min_free) {
+	while (SERIES_AVAIL(buf) < min_free) {
 		RL_EXPAND_SERIES(buf, tail, SERIES_REST(buf));
 		SERIES_TAIL(buf) = tail;
 	}
@@ -307,7 +310,7 @@ static int bzip2_flush(bz_stream *s, REBSER *buffer) {
 		bzip2_ensure_avail_out(buffer, 4096);
 		tail = SERIES_TAIL(buffer);
 		s->next_out = (char *)BIN_SKIP(buffer, tail);
-		s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
+		s->avail_out = (unsigned int)SERIES_AVAIL(buffer);
 		ret = BZ2_bzCompress(s, BZ_FLUSH);
 		SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
 	} while (ret == BZ_FLUSH_OK);
@@ -414,7 +417,7 @@ COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
 				RETURN_ERROR(ERR_NO_COMPRESS);
 			tail = SERIES_TAIL(buffer);
 			s->next_out = (char *)BIN_SKIP(buffer, tail);
-			s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
+			s->avail_out = (unsigned int)SERIES_AVAIL(buffer);
 			ret = BZ2_bzCompress(s, BZ_RUN);
 			SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
 			if (ret != BZ_OK && ret != BZ_RUN_OK)
@@ -429,7 +432,7 @@ COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
 					RETURN_ERROR(ERR_NO_COMPRESS);
 				tail = SERIES_TAIL(buffer);
 				s->next_out = (char *)BIN_SKIP(buffer, tail);
-				s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
+				s->avail_out = (unsigned int)SERIES_AVAIL(buffer);
 				ret = BZ2_bzCompress(s, BZ_FINISH);
 				SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
 				if (ret == BZ_STREAM_END) {
@@ -447,7 +450,7 @@ COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
 				RETURN_ERROR(ERR_NO_DECOMPRESS);
 			tail = SERIES_TAIL(buffer);
 			s->next_out = (char *)BIN_SKIP(buffer, tail);
-			s->avail_out = (unsigned int)(SERIES_REST(buffer) - tail);
+			s->avail_out = (unsigned int)SERIES_AVAIL(buffer);
 			ret = BZ2_bzDecompress(s);
 			SERIES_TAIL(buffer) = (REBLEN)((REBYTE *)s->next_out - BIN_HEAD(buffer));
 			if (ret == BZ_STREAM_END) {

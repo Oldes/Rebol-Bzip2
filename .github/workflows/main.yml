@@ -110,7 +110,7 @@ jobs:
         EOF
 
     - name: "[INSTALL] 32bit gcc"
-      run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      run: sudo apt-get update && sudo apt-get install -y gcc-multilib valgrind
 
     - name: Cache bzip2 install
       id: bzip2
@@ -135,6 +135,9 @@ jobs:
 
     - name: "[TEST] ci-test.r3 (x64)"
       run: ./siskin --script ci-test.r3
+
+    - name: Valgrind test
+      run: valgrind --error-exitcode=1 --leak-check=no ./siskin --script ci-test.r3 --quick
 
     - uses: actions/upload-artifact@v6
       with:
