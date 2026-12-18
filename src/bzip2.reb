@@ -1,7 +1,7 @@
 REBOL [
 	Title:   "Rebol Bzip2 Extension"
 	Name:    bzip2
-	Version: 1.1.0
+	Version: 1.1.1
 	Needs:   3.22.5
 	Author:  @Oldes
 	License: MIT
