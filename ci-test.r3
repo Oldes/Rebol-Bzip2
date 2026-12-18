@@ -145,6 +145,18 @@ group "Method of the native compress and decompress"
 --test-- "empty string round-trip"  [#{} = decompress compress "" 'bzip2 'bzip2]
 --test-- "decoded by the extension" [data = bzip2/decompress compress data 'bzip2]
 --test-- "encoded by the extension" [data = decompress bzip2/compress data 'bzip2]
+--test-- "the default level is 6, as of the command" [
+	all [
+		#{425A6836} = copy/part compress data 'bzip2 4
+		(compress data 'bzip2) = bzip2/compress data
+	]
+]
+--test-- "/level is passed through" [
+	all [
+		#{425A6831} = copy/part compress/level data 'bzip2 1 4
+		#{425A6839} = copy/part compress/level data 'bzip2 9 4
+	]
+]
 
 ;;=============================================================================
 group "compress"

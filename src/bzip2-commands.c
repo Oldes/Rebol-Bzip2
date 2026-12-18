@@ -99,7 +99,9 @@ int CompressBzip2(const REBYTE *input, REBLEN len, REBCNT level, REBSER **output
 	*output = RL_MAKE_BINARY((REBLEN)bound);
 
 	unsigned int destLen = (unsigned int)SERIES_AVAIL(*output);
-	int blockSize = (level == 0) ? 9 : MAX(1, MIN(9, (int)level));
+	// The native COMPRESS passes NO_LIMIT when it got no /level.
+	int blockSize = (level == NO_LIMIT) ? 6
+		: (level == 0) ? 9 : MAX(1, MIN(9, (int)level));
 
 	int ret = BZ2_bzBuffToBuffCompress(
 		(char *)BIN_HEAD(*output), &destLen,
