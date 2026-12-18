@@ -1,149 +1,314 @@
 Rebol [
-    title: "Rebol/Bzip2 extension CI tests"
+	Title:   "Rebol/Bzip2 extension CI test"
+	Needs:   3.22.5
+	Purpose: {
+		Exercises the extension's whole command surface - the one-shot
+		commands, the `bzip2` method of the native COMPRESS/DECOMPRESS, the
+		streaming API, and the ways the commands can refuse a call.
+
+		Usage:
+			r3 ci-test.r3            ;; full run
+			r3 ci-test.r3 --quick    ;; skips the recycle loop
+
+		Exits with 1 if any assertion failed, so it can gate CI.
+	}
 ]
 
-errors: 0
+print ["Running test on Rebol build:" mold to-block system/build]
+system/options/quiet: false
+system/options/log/rebol: 4
 
-ensure: func [description condition] [
-    unless condition [
-        print [as-red "FAIL:" description]
-        errors: errors + 1
-    ]
+;; Modules location: REBOL_MODULES_DIR (the build output), when set, else the
+;; current directory on CI, else Rebol's default.
+case [
+	modules-dir: get-env 'REBOL_MODULES_DIR [
+		system/options/modules: dirize to-rebol-file modules-dir
+	]
+	any ["true" = get-env "CI"  "true" = get-env "GITHUB_ACTIONS"][
+		system/options/modules: what-dir
+	]
 ]
 
-print ["Running tests on Rebol build:" mold to-block system/build]
+bzip2: import bzip2
 
-try [system/modules/bzip2: none]
-system/options/modules: what-dir
+print as-yellow "Content of the module..."
+? bzip2
 
-bzip2: import 'bzip2
-print ["Loaded module:" mold words-of bzip2]
+;;=============================================================================
+;; Minimal self-contained harness
+;;=============================================================================
 
-;; --- version ---------------------------------------------------------------
-ver: bzip2/version
-print ["bzip2/version:" mold ver]
-ensure "version is non-empty string" all [string? ver  not empty? ver]
+test-count: 0
+fail-count: 0
+skip-count: 0
+failed: copy []
 
-;; --- codec: round-trip text and empty --------------------------------------
-src: mold system
-bin: compress src 'bzip2
-str: to string! decompress bin 'bzip2
-ensure "codec round-trip (mold system)" str = src
-
-empty-bin: compress #{} 'bzip2
-ensure "codec empty binary round-trip" #{} = decompress empty-bin 'bzip2
-
-empty-txt: compress "" 'bzip2
-ensure "codec empty string round-trip" "" = to string! decompress empty-txt 'bzip2
-
-;; --- extension: compress /level --------------------------------------------
-foreach lvl [1 9] [
-    c: bzip2/compress/level copy "level-test" lvl
-    ensure rejoin ["compress/level " lvl " round-trip"] (
-        "level-test" = to string! bzip2/decompress c
-    )
+group: func ["Starts a named group of tests" name [string!]][
+	print ajoin [lf as-yellow "== " as-yellow name]
 ]
 
-;; --- extension: compress/part + decompress ---------------------------------
-small: bzip2/compress/part "abcdefghij" 5
-ensure "compress/part + decompress" "abcde" = to string! bzip2/decompress small
-
-;; --- extension: decompress /size -------------------------------------------
-cap: bzip2/decompress/size bin 20
-ensure "decompress/size length" (length? cap) <= 20
-
-;; --- extension: decompress /max -------------------------------------------
-full: bzip2/decompress/max bin (10 * 1024 * 1024)
-ensure "decompress/max large cap equals full decode" full = to binary! str
-ensure "decompress/max tiny cap errors" error? try [bzip2/decompress/max bin 48]
-
-;; --- extension: decompress /size + /max -----------------------------------
-;; Cap output to 12 bytes; allocation ceiling high enough to hold stream work.
-cap2: bzip2/decompress/size/max bin 12 (256 * 1024)
-ensure "decompress/size/max length" (length? cap2) <= 12
-
-;; --- extension: invalid arguments -------------------------------------------
-ensure "decompress/size negative errors" error? try [bzip2/decompress/size bin -1]
-ensure "decompress/max negative errors" error? try [bzip2/decompress/max bin -1]
-
-;; --- extension: corrupt / invalid payload -----------------------------------
-garbage: #{425A683181E8FFFFFF} ;; bzip2-like header, invalid stream body
-ensure "decompress garbage errors" error? try [bzip2/decompress garbage]
-
-;; --- streaming (bz_stream) -----------------------------------------------
-stream-msg: copy "hello-bzip2-stream"
-st-ok: false
-unless error? try [
-    enc: bzip2/make-encoder
-    sbin: bzip2/write/finish :enc copy stream-msg
-    dec: bzip2/make-decoder
-    bzip2/write :dec sbin
-    dbin: bzip2/read :dec
-    st-ok: all [
-        handle? enc
-        binary? sbin
-        handle? dec
-        binary? dbin
-        stream-msg = to string! decompress sbin 'bzip2
-        stream-msg = to string! dbin
-    ]
-]
-ensure "streaming encoder/decoder round-trip" st-ok
-
-;; Encoder: several writes then one finish (single bzip2 stream)
-mw-ok: false
-unless error? try [
-    e3: bzip2/make-encoder
-    bzip2/write :e3 "chunk-"
-    bzip2/write :e3 "stream-"
-    bout: bzip2/write/finish :e3 "test"
-    mw-ok: all [binary? bout  "chunk-stream-test" = to string! decompress bout 'bzip2]
-]
-ensure "streaming encoder multi-write + finish" mw-ok
-
-;; Encoder: read after partial write, then write/finish; join compressed chunks
-rd-ok: false
-unless error? try [
-    e4: bzip2/make-encoder
-    bzip2/write :e4 "read-"
-    b1: bzip2/read :e4
-    b2: bzip2/write/finish :e4 "path"
-    bad2: error? try [bzip2/write :e4 "x"]
-    joined: join b1 b2
-    rd-ok: all [
-        binary? b1
-        binary? b2
-        bad2
-        "read-path" = to string! decompress joined 'bzip2
-    ]
-]
-ensure "streaming encoder read + finish + join" rd-ok
-
-;; Decoder: split compressed input across two writes
-spl-ok: false
-unless error? try [
-    sb: compress "split-decode-test" 'bzip2
-    cut: 1 + mod length? sb 11
-    p1: copy/part sb cut
-    p2: skip sb cut
-    d3: bzip2/make-decoder
-    bzip2/write :d3 p1
-    bzip2/write :d3 p2
-    out3: bzip2/read :d3
-    spl-ok: ("split-decode-test" = to string! out3)
-]
-ensure "streaming decoder split compressed input" spl-ok
-
-;; Encoder finished handle rejects further writes
-ensure "write after encoder finish errors" all [
-    not error? try [hx: bzip2/make-encoder  bzip2/write/finish :hx "done"]
-    error? try [bzip2/write :hx "nope"]
-]
-
-;; --- summary ---------------------------------------------------------------
-either errors = 0 [
-    print as-green "OK: all Rebol/Bzip2 tests passed"
+;; NOTE: plain `func` with explicit locals - `function` would collect the
+;; counter set-words as locals and the totals would never move.
+;;
+;; A test block must EVALUATE to true; anything else counts as a failure and
+;; is printed as the detail, so a check can hand back a string saying what
+;; went wrong. Never use `return` inside one - it would return from
+;; `--test--` itself and the result would never be counted.
+--test--: func [
+	"Passes when the code block evaluates to true"
+	name [string!]
+	code [block!]
+	/local result
 ][
-    print as-red rejoin ["FAILED: " errors " test(s)"]
+	test-count: test-count + 1
+	result: try code
+	case [
+		error? :result [
+			fail-count: fail-count + 1
+			append failed name
+			print [as-red "[FAIL]" name]
+			print [as-red "      " mold/flat :result]
+		]
+		:result = true [
+			print [as-green "[ ok ]" name]
+		]
+		true [
+			fail-count: fail-count + 1
+			append failed name
+			print [as-red "[FAIL]" name "=>" mold/flat/part :result 60]
+		]
+	]
+	:result
 ]
-quit/return errors
+
+--skip--: func ["Counts a test which cannot run here" name [string!]][
+	skip-count: skip-count + 1
+	print [as-purple "[skip]" name]
+]
+
+--rejects--: func [
+	"Checks that the code is refused with an error"
+	label [string!]
+	code  [block!]
+][
+	--test-- ajoin [label " is refused"] compose/only [error? try (code)]
+]
+
+summary: does [
+	print ajoin [lf as-yellow "-----------------------------------------------------------------------------"]
+	print [
+		"tests:" test-count
+		as-green ajoin ["passed: " test-count - fail-count - skip-count]
+		either fail-count > 0 [as-red ajoin ["failed: " fail-count]][ajoin ["failed: " fail-count]]
+		as-purple ajoin ["skipped: " skip-count]
+	]
+	if fail-count > 0 [
+		print as-red ajoin ["^/Failed tests:^/  " mold/flat failed]
+	]
+	print ""
+	quit/return either fail-count > 0 [1][0]
+]
+
+args: system/options/args
+quick?: did find args "--quick" ;; skip the recycle loop
+
+;;=============================================================================
+;; Fixtures
+;;=============================================================================
+
+data: read/binary %src/rebol-extension.h ;; raw bytes, no decoding
+random/seed 1
+noise: make binary! 300000               ;; incompressible, more than one read of the buffer
+loop 300000 [append noise random 255]
+big: append/dup copy #{} "Hello Bzip2! " 100000 ;; compresses into a few hundred bytes
+
+;;=============================================================================
+group "Module surface"
+;;=============================================================================
+
+--test-- "module imported" [module? bzip2]
+foreach name [version compress decompress make-encoder make-decoder write read][
+	--test-- ajoin ["command " name] compose [command? get in bzip2 (to lit-word! name)]
+]
+;; The generated `_init` command registers the handle types and the method,
+;; and is hidden afterwards.
+--test-- "the generated _init command is hidden" [none? in bzip2 '_init]
+--test-- "version is a non-empty string" [all [string? v: bzip2/version  not empty? v]]
+print ["Bzip2 version:" bzip2/version]
+
+;;=============================================================================
+group "Method of the native compress and decompress"
+;;=============================================================================
+
+--test-- "round-trip"               [data = decompress compress data 'bzip2 'bzip2]
+--test-- "empty binary round-trip"  [#{} = decompress compress #{} 'bzip2 'bzip2]
+--test-- "empty string round-trip"  [#{} = decompress compress "" 'bzip2 'bzip2]
+--test-- "decoded by the extension" [data = bzip2/decompress compress data 'bzip2]
+--test-- "encoded by the extension" [data = decompress bzip2/compress data 'bzip2]
+
+;;=============================================================================
+group "compress"
+;;=============================================================================
+
+--test-- "the output has a bzip2 signature" [#{425A68} = copy/part bzip2/compress data 3]
+repeat level 9 [
+	--test-- ajoin ["level " level " round-trip"] [
+		bin: bzip2/compress/level data level
+		;; the 4th byte of the signature is the block size
+		all [bin/4 = (48 + level)  data = bzip2/decompress bin]
+	]
+]
+--test-- "the default level is 6"     [(bzip2/compress data) = bzip2/compress/level data 6]
+--test-- "a too high level is clamped" [(bzip2/compress/level data 20) = bzip2/compress/level data 9]
+--test-- "/part"                      ["abcde" = to string! bzip2/decompress bzip2/compress/part "abcdefghij" 5]
+--test-- "/part longer than the input" ["abc"  = to string! bzip2/decompress bzip2/compress/part "abc" 100]
+--test-- "the input index is used"    ["cde"   = to string! bzip2/decompress bzip2/compress skip "abcde" 2]
+--test-- "incompressible input"       [noise = bzip2/decompress bzip2/compress noise]
+
+;;=============================================================================
+group "decompress"
+;;=============================================================================
+
+bin: bzip2/compress data
+--test-- "output much larger than input" [big = bzip2/decompress bzip2/compress big]
+--test-- "the input index is used"  [data = bzip2/decompress skip join #{0000} bin 2]
+--test-- "/part"                    [data = bzip2/decompress/part join bin #{0000} length? bin]
+--test-- "/size cuts the output"    [(copy/part data 20) = bzip2/decompress/size bin 20]
+--test-- "/size larger than output" [data = bzip2/decompress/size bin 10 + length? data]
+--test-- "/size 0"                  [#{} = bzip2/decompress/size bin 0]
+--test-- "/max large enough"        [data = bzip2/decompress/max bin 10 * 1024 * 1024]
+--test-- "/size with /max"          [(copy/part data 12) = bzip2/decompress/size/max bin 12 256 * 1024]
+--rejects-- "/max too small"        [bzip2/decompress/max bin 48]
+--rejects-- "negative /size"        [bzip2/decompress/size bin -1]
+--rejects-- "negative /max"         [bzip2/decompress/max bin -1]
+--rejects-- "garbage"               [bzip2/decompress #{425A683181E8FFFFFF}]
+--rejects-- "truncated input"       [bzip2/decompress copy/part bin 1000]
+
+;;=============================================================================
+group "Streaming encoder"
+;;=============================================================================
+
+--test-- "make-encoder returns a handle" [handle? enc: bzip2/make-encoder]
+--test-- "the handle molds as an encoder" [did find mold enc "bzip2:enc:"]
+--test-- "read without any input is none" [none? bzip2/read enc]
+--test-- "write returns the handle"       [enc = bzip2/write enc "chunk-"]
+--test-- "more writes and /finish" [
+	bzip2/write enc "stream-"
+	"chunk-stream-test" = to string! bzip2/decompress bzip2/write/finish enc "test"
+]
+--rejects-- "a write after /finish"       [bzip2/write enc "x"]
+--test-- "finishing using none" [
+	enc: bzip2/make-encoder
+	bzip2/write enc data
+	data = bzip2/decompress bzip2/write enc none
+]
+--test-- "read in the middle of the stream" [
+	enc: bzip2/make-encoder
+	bzip2/write enc "read-"
+	part1: bzip2/read enc
+	part2: bzip2/write/finish enc "path"
+	"read-path" = to string! bzip2/decompress join part1 part2
+]
+--test-- "a repeated read is empty" [
+	enc: bzip2/make-encoder
+	bzip2/write enc "Hello"
+	part1: bzip2/read enc
+	all [
+		empty? bzip2/read enc
+		"Hello" = to string! bzip2/decompress join part1 bzip2/write/finish enc #{}
+	]
+]
+--test-- "output larger than the buffer" [
+	enc: bzip2/make-encoder
+	bzip2/write enc "X"
+	bzip2/write enc noise
+	part1: bzip2/read enc
+	(join #{58} noise) = bzip2/decompress join part1 bzip2/write/finish enc #{}
+]
+--test-- "the default level is 6" [
+	(bzip2/compress data) = bzip2/write/finish bzip2/make-encoder data
+]
+--test-- "make-encoder/level" [
+	(bzip2/compress/level data 1) = bzip2/write/finish bzip2/make-encoder/level 1 data
+]
+
+;;=============================================================================
+group "Streaming decoder"
+;;=============================================================================
+
+--test-- "make-decoder returns a handle" [handle? dec: bzip2/make-decoder]
+--test-- "the handle molds as a decoder" [did find mold dec "bzip2:dec:"]
+--test-- "write and read" [
+	bzip2/write dec bin
+	data = bzip2/read dec
+]
+--rejects-- "a write after the end of the stream" [bzip2/write dec bin]
+--test-- "write/finish returns the output" [data = bzip2/write/finish bzip2/make-decoder bin]
+--test-- "output much larger than input"   [big = bzip2/write/finish bzip2/make-decoder bzip2/compress big]
+--test-- "input split at every position" [
+	small: bzip2/compress "split-decode-test"
+	bad: none
+	repeat cut (length? small) - 1 [
+		dec: bzip2/make-decoder
+		bzip2/write dec copy/part small cut
+		bzip2/write dec skip small cut
+		unless "split-decode-test" = to string! bzip2/read dec [bad: cut]
+	]
+	any [none? bad  reform ["failed when split at" bad]]
+]
+--rejects-- "garbage" [bzip2/write bzip2/make-decoder "this is not bzip2"]
+
+;;=============================================================================
+group "Compress and decompress a file in chunks"
+;;=============================================================================
+
+--test-- "chunked round-trip" [
+	enc: bzip2/make-encoder
+	out: copy #{}
+	src: open/read %src/rebol-extension.h
+	while [not empty? chunk: copy/part src 65536][
+		bzip2/write enc chunk
+		append out bzip2/read enc
+	]
+	close src
+	append out bzip2/write enc none
+	dec: bzip2/make-decoder
+	while [not tail? out][
+		bzip2/write dec copy/part out 1000
+		out: skip out 1000
+	]
+	data = bzip2/read dec
+]
+
+;;=============================================================================
+group "Invalid handles"
+;;=============================================================================
+
+--rejects-- "write to a handle of another type"  [bzip2/write binary #{} "x"]
+--rejects-- "read from a handle of another type" [bzip2/read binary #{}]
+enc: bzip2/make-encoder
+bzip2/write enc "x"
+release enc
+--rejects-- "write to a released encoder"  [bzip2/write enc "x"]
+--rejects-- "read from a released encoder" [bzip2/read enc]
+
+;;=============================================================================
+group "Repeated use and recycling"
+;;=============================================================================
+
+either quick? [
+	--skip-- "100 unfinished codecs with a recycle between them (--quick)"
+][
+	--test-- "100 unfinished codecs with a recycle between them" [
+		loop 100 [
+			enc: bzip2/make-encoder
+			bzip2/write enc "unfinished"
+			dec: bzip2/make-decoder
+			bzip2/write dec copy/part bin 100
+			recycle
+		]
+		true
+	]
+]
+
+summary

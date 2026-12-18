@@ -4,25 +4,25 @@
 // \____/_/\_,_/\__/___(@)_/  \__/\__/_// /
 //  ~~~ oldes.huhuman at gmail.com ~~~ /_/
 //
+// Project: Rebol/Bzip2 extension
 // SPDX-License-Identifier: MIT
 // =============================================================================
-// Rebol/Bzip2 extension commands
-// =============================================================================
+// Command implementations of the Rebol/Bzip2 extension.
+//
+// One function per command; the enum, the declarations, the dispatch table
+// and the `_init` handler are all generated from bzip2.reb. COMMAND,
+// OPT_SERIES, FRM_IS_HANDLE, RETURN_ERROR, RETURN_HANDLE and APPEND_STRING
+// come from reb-ext-common.h, pulled in by gen-bzip2.h.
+//
 
-#include "bzip2-rebol-extension.h"
-#include <stdio.h>
-#include <string.h>
+#include "gen-bzip2.h"
+#include <stdio.h> // snprintf, used by the APPEND_STRING macro
 
-#define COMMAND int
-
-#define RETURN_ERROR(err)  do {RXA_SERIES(frm, 1) = (REBSER*)err; return RXR_ERROR;} while(0)
-#define OPT_SERIES(n)      (RXA_TYPE(frm,n) == RXT_NONE ? NULL : RXA_SERIES(frm, n))
-#define RETURN_HANDLE(hob)                   \
-	RXA_HANDLE(frm, 1)       = hob;          \
-	RXA_HANDLE_TYPE(frm, 1)  = hob->sym;     \
-	RXA_HANDLE_FLAGS(frm, 1) = hob->flags;   \
-	RXA_TYPE(frm, 1) = RXT_HANDLE;           \
-	return RXR_VALUE
+// Tests that argument `n` is one of our handles, which was not released yet.
+#define ARG_Is_Codec(n) \
+	((FRM_IS_HANDLE(n, Handle_Bzip2Encoder) || FRM_IS_HANDLE(n, Handle_Bzip2Decoder)) \
+	 && IS_USED_HOB(RXA_HANDLE_CONTEXT(frm, n)) \
+	 && RXA_HANDLE_CONTEXT(frm, n)->handle != NULL)
 
 static const REBYTE* ERR_NO_COMPRESS   = (const REBYTE*)"Bzip2 compression failed.";
 static const REBYTE* ERR_NO_DECOMPRESS = (const REBYTE*)"Bzip2 decompression failed.";
@@ -50,22 +50,14 @@ static void bzip2_ctx_library_close(Bzip2StreamCtx *c) {
 	c->lib_closed = 1;
 }
 
-int Common_mold(REBHOB *hob, REBSER *str) {
-	int len;
-	if (!str || !hob)
-		return 0;
+int Bzip2Handle_mold(REBHOB *hob, REBSER *str) {
+	size_t len;
+	if (!str || !hob) return 0;
 	SERIES_TAIL(str) = 0;
-	len = snprintf(
-		SERIES_TEXT(str),
-		SERIES_REST(str),
-		"bzip2:%s:%p",
+	APPEND_STRING(str, "bzip2:%s:%p",
 		(hob->sym == Handle_Bzip2Encoder) ? "enc" : "dec",
-		(void *)hob->handle
-	);
-	if (len < 0 || (REBCNT)len >= SERIES_REST(str))
-		return 0;
-	SERIES_TAIL(str) = (REBCNT)len;
-	return len;
+		(void *)hob->handle);
+	return (int)len;
 }
 
 int Bzip2Handle_free(void *hndl) {
@@ -88,13 +80,7 @@ int Bzip2Handle_free(void *hndl) {
 #define BZIP2_DECOMP_MAX_ATTEMPTS 32
 #define BZIP2_DECOMP_MAX_OUT ((REBU64)MAX_I32)
 
-COMMAND cmd_init_words(RXIFRM *frm, void *ctx) {
-	arg_words  = RL_MAP_WORDS(RXA_SERIES(frm,1));
-	type_words = RL_MAP_WORDS(RXA_SERIES(frm,2));
-	return RXR_TRUE;
-}
-
-COMMAND cmd_version(RXIFRM *frm, void *ctx) {
+COMMAND cmd_bzip2_version(RXIFRM *frm, void *ctx) {
 	const char *ver = BZ2_bzlibVersion();
 	REBCNT n = (REBCNT)strlen(ver);
 	REBSER *s = RL_MAKE_STRING(n + 1, FALSE);
@@ -132,7 +118,7 @@ int CompressBzip2(const REBYTE *input, REBLEN len, REBCNT level, REBSER **output
 	return TRUE;
 }
 
-COMMAND cmd_compress(RXIFRM *frm, void *ctx) {
+COMMAND cmd_bzip2_compress(RXIFRM *frm, void *ctx) {
 	REBSER *data    = RXA_SERIES(frm, 1);
 	REBINT index    = RXA_INDEX(frm, 1);
 	REBFLG ref_part = RXA_REF(frm, 2);
@@ -256,7 +242,7 @@ int DecompressBzip2(const REBYTE *input, REBLEN in_len, REBLEN out_limit, REBSER
 	return decompress_bzip2_impl(input, in_len, (REBCNT)out_limit, 0, output, error);
 }
 
-COMMAND cmd_decompress(RXIFRM *frm, void *ctx) {
+COMMAND cmd_bzip2_decompress(RXIFRM *frm, void *ctx) {
 	REBSER *data    = RXA_SERIES(frm, 1);
 	REBINT index    = RXA_INDEX(frm, 1);
 	REBFLG ref_part = RXA_REF(frm, 2);
@@ -312,7 +298,7 @@ static int bzip2_ensure_avail_out(REBSER *buf, REBLEN min_free) {
 	return TRUE;
 }
 
-COMMAND cmd_make_encoder(RXIFRM *frm, void *ctx) {
+COMMAND cmd_bzip2_make_encoder(RXIFRM *frm, void *ctx) {
 	int block = RXA_REF(frm, 1)
 		? MAX(1, MIN(9, RXA_INT32(frm, 2)))
 		: 6;
@@ -340,7 +326,7 @@ COMMAND cmd_make_encoder(RXIFRM *frm, void *ctx) {
 	RETURN_HANDLE(hob);
 }
 
-COMMAND cmd_make_decoder(RXIFRM *frm, void *ctx) {
+COMMAND cmd_bzip2_make_decoder(RXIFRM *frm, void *ctx) {
 	Bzip2StreamCtx *c = (Bzip2StreamCtx *)RL_MEM_ALLOC(RL, sizeof(Bzip2StreamCtx));
 	REBHOB *hob;
 	int ret;
@@ -365,8 +351,8 @@ COMMAND cmd_make_decoder(RXIFRM *frm, void *ctx) {
 	RETURN_HANDLE(hob);
 }
 
-COMMAND cmd_write(RXIFRM *frm, void *ctx) {
-	REBHOB *hob = RXA_HANDLE(frm, 1);
+COMMAND cmd_bzip2_write(RXIFRM *frm, void *ctx) {
+	REBHOB *hob = RXA_HANDLE_CONTEXT(frm, 1);
 	REBSER *data = OPT_SERIES(2);
 	REBINT index = RXA_INDEX(frm, 2);
 	REBOOL ref_flush = RXA_REF(frm, 3);
@@ -376,10 +362,7 @@ COMMAND cmd_write(RXIFRM *frm, void *ctx) {
 	bz_stream *s;
 	int ret;
 
-	if (!hob || hob->handle == NULL
-		|| !(hob->sym == Handle_Bzip2Encoder || hob->sym == Handle_Bzip2Decoder)) {
-		RETURN_ERROR(ERR_INVALID_HANDLE);
-	}
+	if (!ARG_Is_Codec(1)) RETURN_ERROR(ERR_INVALID_HANDLE);
 	ctxx = (Bzip2StreamCtx *)hob->handle;
 	if (ctxx->lib_closed) {
 		RETURN_ERROR(ERR_STREAM_CLOSED);
@@ -496,17 +479,14 @@ COMMAND cmd_write(RXIFRM *frm, void *ctx) {
 	return RXR_VALUE;
 }
 
-COMMAND cmd_read(RXIFRM *frm, void *ctx) {
-	REBHOB *hob = RXA_HANDLE(frm, 1);
+COMMAND cmd_bzip2_read(RXIFRM *frm, void *ctx) {
+	REBHOB *hob = RXA_HANDLE_CONTEXT(frm, 1);
 	Bzip2StreamCtx *ctxx;
 	REBSER *buffer;
 	bz_stream *s;
 	int ret;
 
-	if (!hob || hob->handle == NULL
-		|| !(hob->sym == Handle_Bzip2Encoder || hob->sym == Handle_Bzip2Decoder)) {
-		RETURN_ERROR(ERR_INVALID_HANDLE);
-	}
+	if (!ARG_Is_Codec(1)) RETURN_ERROR(ERR_INVALID_HANDLE);
 	ctxx = (Bzip2StreamCtx *)hob->handle;
 	if (!(buffer = hob->series))
 		return RXR_NONE;

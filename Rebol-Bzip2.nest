@@ -15,237 +15,166 @@ optimize: 2
 
 ;- options common for all Rebol extensions ----------------------
 #if Windows? [
-	define: _CRT_SECURE_NO_WARNINGS
-	define: _USE_MATH_DEFINES
 	define: TO_WINDOWS
-	upx:    on
-	strip:  on
+	define: _CRT_SECURE_NO_WARNINGS
+	set-env CMAKE_GEN: {-G "Visual Studio 17 2022"}
+]
+#if macOS?   [
+	define: TO_OSX
+	define: HAS_BOOL
+	set-env CMAKE_GEN: ""
 ]
 #if Linux? [
+	define: TO_LINUX
 	compiler: gcc
+	set-env CMAKE_GEN: ""
+	cflags: -fvisibility=hidden
 ]
 
+define: ENDIAN_LITTLE
+
 target-x86: [
+	;- On linux needs:  sudo apt install gcc-multilib
 	arch: x86
+	set ARCH_NAME: "x86"
+	set SISKIN_INSTALL_PREFIX: "$SISKIN_INSTALL/$INSTALL_SUFFIX/x86"
+	#if macOS?   [ fail "It is not possible to make 32bit build on macos" ]
+	#if Linux?   [ set CMAKE_ARCH: "-DCMAKE_C_FLAGS=-m32" ]
+	#if Windows? [ set CMAKE_ARCH: "-A Win32" ]
 ]
 target-x64: [
 	arch: x64
+	set ARCH_NAME: "x64"
+	set SISKIN_INSTALL_PREFIX: "$SISKIN_INSTALL/$INSTALL_SUFFIX/x64"
 	defines: [
 		_FILE_OFFSET_BITS=64
-		__LP64__       ; has long (integer) 64 bits
+		__LP64__ ; has long (integer) 64 bits
 	]
-	#if macOS?   [ flag: "-arch x86_64" ]
+	#if Windows? [ set CMAKE_ARCH: "-A x64" ]
+	#if Posix?   [ set CMAKE_ARCH: ""]
+	#if macOS?   [
+		flags: ["-arch x86_64"]
+		set CMAKE_ARCH: [
+			"-DCMAKE_OSX_SYSROOT=macosx"
+			"-DCMAKE_OSX_ARCHITECTURES=x86_64"
+			"-DCMAKE_OSX_DEPLOYMENT_TARGET=10.9"
+		]
+	]
 ]
 target-arm64: [
 	arch: arm64
-	#if Linux? [
-		flag: "-arch arm64"
-	]
-	#if macOS? [
-		flag: "-target arm64-apple-darwin"
-	]
+	set ARCH_NAME: "arm64"
+	set SISKIN_INSTALL_PREFIX: "$SISKIN_INSTALL/$INSTALL_SUFFIX/arm64"
 	define: _FILE_OFFSET_BITS=64
-	define: __LP64__   ; has long (integer) 64 bits
+	define: __LP64__ ; has long (integer) 64 bits
 	define: __arm64__
-]
-target-armv7: [
-	arch: armv7
-	flag: "-march=armv7"
+	#if Posix? [
+		#either macOS? [
+			flags: "-target arm64-apple-darwin"
+			set CMAKE_ARCH: [
+				"-DCMAKE_OSX_SYSROOT=macosx"
+				"-DCMAKE_OSX_ARCHITECTURES=arm64"
+				"-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+			]
+		][
+			;- Needs:  sudo apt install gcc-aarch64-linux-gnu
+			set CMAKE_ARCH: [
+				"-DCMAKE_SYSTEM_NAME=Linux"
+				"-DCMAKE_SYSTEM_PROCESSOR=aarch64"
+				"-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc"
+			]
+		]
+	]
+	#if Windows? [
+		set CMAKE_ARCH: "-A arm64"
+	]
 ]
 ;----------------------------------------------------------------
+
+
+;----------------------------------------------------------------
+;- extension sources are built out of the Rebol tree -------------
+;; Selects the amalgamated `rebol-extension.h` in the generated header.
+define: REB_EXT
+
 r3-extension: [
-	flags:  shared
-
-	include: %bzip2
-
-	strip:  on
-
-	files: [
-		%src/bzip2-commands.c
-		%src/bzip2-commands-table.c
-		%src/bzip2-rebol-extension.c
+	flags: shared
+	strip: on
+	source: %src/
+	include: %$SISKIN_INSTALL_PREFIX/include/
+	library: %$SISKIN_INSTALL_PREFIX/lib/
+	files: only [
+		%bzip2-ext.c         ; Bzip2_Init, called by the module body
+		%bzip2-commands.c    ; one function per command
+		%gen-bzip2.c         ; generated entry points and dispatch table
 	]
 	#if macOS? [
-		lflags:  [-dynamiclib]
-		flag:    -mmacosx-version-min=10.9
 		compiler: clang
+		lflag:  "-dynamiclib"
+		cflag:  "-mmacosx-version-min=10.9"
+		;; Export only the extension entry points.
+		lflag: "-Wl,-exported_symbol,_RX_Init -Wl,-exported_symbol,_RX_Quit -Wl,-exported_symbol,_RX_Call -Wl,-exported_symbol,_RX_Abi"
+		lflag: "-Wl,-dead_strip"
 	]
 	#if Posix? [
 		cflags: [-fPIC -pthread]
 		libraries: [%pthread]
 	]
+	#if Linux? [
+		lflag: "-Wl,--exclude-libs,ALL"
+		lflag: "-Wl,--gc-sections"
+		lflag: "-Wl,--no-undefined"   ;; fail at link time, not at load time
+	]
 	#if Windows? [
 		upx: on
 	]
-	;- generate main extension header --------------------------------
-	do %src/bzip2-rebol-extension.r3 
+	;- generate the extension header and command table -------------
+	;; Produces %src/gen-bzip2.h and %src/gen-bzip2.c, and refreshes
+	;; %README.md's reference section (make-extension.r3 0.7.0+ only
+	;; touches the README when --readme is passed).
+	do %make-extension.r3 [%src/bzip2.reb --readme]
+]
+
+link-static: [
+	set CMAKE_LINK: [
+		"-DENABLE_STATIC_LIB=ON"
+		"-DENABLE_SHARED_LIB=OFF"
+	]
+	set INSTALL_SUFFIX: "static"
+	library: %bz2_static
+]
+
+cmake-build: [
+	set CMAKE_COMMON: [
+		"-DCMAKE_BUILD_TYPE=Release"
+		"-DCMAKE_VERBOSE_MAKEFILE=OFF"
+		"-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+		"-DENABLE_LIB_ONLY=ON"
+		"-DCMAKE_INSTALL_PREFIX=$SISKIN_INSTALL_PREFIX"
+	;- Above defined based on target
+		"$CMAKE_ARCH"
+		"$CMAKE_LINK"
+	]
+	cmd "cmake --fresh -B $SISKIN_TEMP/bzip2-$ARCH_NAME $CMAKE_GEN -S bzip2 $CMAKE_COMMON"
+	cmd "cmake --build    $SISKIN_TEMP/bzip2-$ARCH_NAME --config release -j 8"
+	cmd "cmake --install  $SISKIN_TEMP/bzip2-$ARCH_NAME --config release"
 ]
 
 eggs: [
-	#if Windows? [
-		"Make Bzip2 static library (cmake) - x86" [
-			arch: x86
-			name: %static-lib-x86
-			cmd %_static_win_x86/ [
-				"cmake ../bzip2/ -A Win32"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_win_x86/ {cmake --build . --config release -j 8}
-		]
-		"Make Bzip2 static library (cmake) - x64" [
-			arch: x64
-			name: %static-lib-x64
-			cmd %_static_win_x64/ [
-				"cmake ../bzip2/"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_win_x64/ {cmake --build . --config release -j 8}
-		]
-		"Make Bzip2 static library (cmake) - arm64" [
-			arch: arm64
-			name: %static-lib-arm64
-			cmd %_static_win_arm64/ [
-				"cmake ../bzip2/ -A ARM64"
-				" -DCMAKE_BUILD_TYPE=Release"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_win_arm64/ {cmake --build . --config release -j 8}
-		]
+	"Cmake Bzip2 static - x86"  [ name: %cmake-bzip2-x86   :link-static :target-x86   :cmake-build ]
+	"Cmake Bzip2 static - x64"  [ name: %cmake-bzip2-x64   :link-static :target-x64   :cmake-build ]
+	"Cmake Bzip2 static - arm64"[ name: %cmake-bzip2-arm64 :link-static :target-arm64 :cmake-build ]
 
-		"Rebol Bzip2 extension: win32_x86" [
-			name: %bzip2-windows-x86
-			:target-x86
-			:r3-extension
-			libraries: [%_static_win_x86/Release/ %bz2_static]
-		]
-		"Rebol Bzip2 extension: win32_x64" [
-			name: %bzip2-windows-x64
-			:target-x64
-			:r3-extension
-			libraries: [%_static_win_x64/Release/ %bz2_static]
-		]
-		"Rebol Bzip2 extension: arm64" [
-			name: %bzip2-windows-arm64
-			:target-x64
-			:r3-extension
-			libraries: [%_static_win_arm64/Release/ %bz2_static]
-		]
+	"Rebol Bzip2 extension: x86" [
+		name: %bzip2-x86.rebx
+		:link-static :target-x86 :r3-extension
 	]
-	#if macOS? [
-		"Make Bzip2 static library (cmake) - x64" [
-			name: %static-lib-x64
-			arch: x64
-			cmd %_static_mac_x64/ [
-				"cmake ../bzip2/"
-				" -D CMAKE_BUILD_TYPE=Release"
-				" -D CMAKE_OSX_ARCHITECTURES=x86_64"
-				" -D CMAKE_POSITION_INDEPENDENT_CODE=ON"
-				" -D CMAKE_OSX_SYSROOT=macosx"
-				" -D CMAKE_OSX_DEPLOYMENT_TARGET=10.9"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_mac_x64/ {cmake --build .}
-		]
-		"Make Bzip2 static library (cmake) - arm64" [
-			name: %static-lib-arm64
-			arch: arm64
-			cmd %_static_mac_arm64/ [
-				"cmake ../bzip2/"
-				" -D CMAKE_BUILD_TYPE=Release"
-				" -D CMAKE_OSX_ARCHITECTURES=arm64"
-				" -D CMAKE_POSITION_INDEPENDENT_CODE=ON"
-				" -D CMAKE_OSX_SYSROOT=macosx"
-				" -D CMAKE_OSX_DEPLOYMENT_TARGET=10.9"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_mac_arm64/ {cmake --build .}
-		]
-		"Rebol Bzip2 extension: macos_x64" [
-			name: %bzip2-macos-x64
-			:target-x64
-			:r3-extension
-			libraries: [%_static_mac_x64/ %bz2_static]
-		]
-		"Rebol Bzip2 extension: macos_arm64" [
-			name: %bzip2-macos-arm64
-			:target-arm64
-			:r3-extension
-			libraries: [%_static_mac_arm64/ %bz2_static]
-		]
+	"Rebol Bzip2 extension: x64" [
+		name: %bzip2-x64.rebx
+		:link-static :target-x64 :r3-extension
 	]
-	#if Linux? [
-		"Make Bzip2 static library (cmake) - x86" [
-			name: %static-lib-x86
-			arch: x64
-			cmd %_static_nix_x86/ [
-				"cmake ../bzip2/"
-				" -D CMAKE_BUILD_TYPE=Release"
-				" -D CMAKE_POSITION_INDEPENDENT_CODE=ON"
-				" -D CMAKE_C_FLAGS=-m32"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_nix_x86/ {cmake --build .}
-		]
-		"Make Bzip2 static library (cmake) - x64" [
-			name: %static-lib-x64
-			arch: x64
-			cmd %_static_nix_x64/ [
-				"cmake ../bzip2/"
-				" -D CMAKE_BUILD_TYPE=Release"
-				" -D CMAKE_POSITION_INDEPENDENT_CODE=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_LIB_ONLY=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_nix_x64/ {cmake --build .}
-		]
-		"Make Bzip2 static library (cmake) - arm64" [
-			name: %static-lib-arm64
-			arch: arm64
-			cmd %_static_nix_arm64/ [
-				"cmake ../bzip2/"
-				" -D CMAKE_BUILD_TYPE=Release"
-				" -D CMAKE_POSITION_INDEPENDENT_CODE=ON"
-				" -D ENABLE_STATIC_LIB=ON"
-				" -D ENABLE_SHARED_LIB=OFF"
-			]
-			cmd %_static_nix_arm64/ {cmake --build .}
-		]
-		"Rebol Bzip2 extension:linux_x86" [
-			name: %bzip2-linux-x86
-			:target-x86
-			:r3-extension
-			libraries: [%_static_nix_x86/ %bz2_static]
-		]
-		"Rebol Bzip2 extension:linux_x64" [
-			name: %bzip2-linux-x64
-			:target-x64
-			:r3-extension
-			libraries: [%_static_nix_x64/ %bz2_static]
-		]
-		"Rebol Bzip2 extension: linux_arm64" [
-			name: %bzip2-linux-arm64
-			:target-arm64
-			:r3-extension
-			libraries: [%_static_nix_arm64/ %bz2_static]
-		]
-	;	"Rebol Bzip2 extension: linux_armv7" [
-	;		name: %bzip2-linux-armv7
-	;		:target-armv7
-	;		:r3-extension
-	;	]
+	"Rebol Bzip2 extension: arm64" [
+		name: %bzip2-arm64.rebx
+		:link-static :target-arm64 :r3-extension
 	]
 ]
-

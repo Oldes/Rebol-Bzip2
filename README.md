@@ -6,7 +6,7 @@
 
 # Rebol/Bzip2
 
-Bzip2 compression extension for [Rebol3](https://github.com/Oldes/Rebol3) (version 3.20.5 and higher)
+Bzip2 compression extension for [Rebol3](https://github.com/Oldes/Rebol3) (version 3.22.5 and higher)
 
 ## Basic usage
 Use Bzip2 as a codec for the standard compress and decompress functions:
@@ -18,20 +18,17 @@ txt: to string! decompress bin 'bzip2
 
 ## Installation
 
-Build the extension using Siskin and copy the produced `.rebx` into your Rebol modules directory.
+Build the extension using [Siskin](https://github.com/Siskin-framework/Builder) and copy the produced `.rebx` file into your Rebol modules directory.
 
 ```bash
 # Build (Linux x64 example)
-./siskin Rebol-Bzip2.nest static-lib-x64
-./siskin Rebol-Bzip2.nest bzip2-linux-x64
-mv ./build/bzip2-linux-x64.so ./bzip2.rebx
+./siskin Rebol-Bzip2.nest cmake-bzip2-x64
+./siskin Rebol-Bzip2.nest bzip2-x64.rebx
 
 # Install
 mkdir -p ~/.rebol/modules
-cp -f ./bzip2.rebx ~/.rebol/modules/bzip2.rebx
+cp -f ./build/bzip2-x64.rebx ~/.rebol/modules/
 ```
-
-If you see `invalid ELF header`, you likely installed the wrong file (e.g. the static archive `libbzip2-*.a`) instead of the extension `.rebx`.
 
 ## Streaming API
 
@@ -95,4 +92,3 @@ Feed data into a bzip2 streaming codec.
 #### `read` `:codec`
 Retrieve pending data from the codec buffer.
 * `codec` `[handle!]`
-
